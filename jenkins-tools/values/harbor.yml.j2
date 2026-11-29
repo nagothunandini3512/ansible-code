@@ -1,0 +1,22 @@
+expose:
+  type: clusterIP
+  tls: {enabled: false}
+  clusterIP:
+    name: harbor
+externalURL: http://harbor.{{ harbor_namespace }}.svc
+existingSecretAdminPassword: ci-bootstrap
+existingSecretAdminPasswordKey: admin
+persistence:
+  enabled: true
+{% if storage_class %}
+  persistentVolumeClaim:
+{% for component in ['registry','jobservice','database','redis','trivy'] %}
+    {{ component }}:
+{% if component == 'jobservice' %}
+      jobLog:
+        storageClass: {{ storage_class }}
+{% else %}
+      storageClass: {{ storage_class }}
+{% endif %}
+{% endfor %}
+{% endif %}

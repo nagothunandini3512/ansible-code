@@ -1,0 +1,84 @@
+- name: Install the CI services and connect Jenkins
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files: [config.yml]
+  environment:
+    SONAR_NS: "{{ sonar_namespace }}"
+    NEXUS_NS: "{{ nexus_namespace }}"
+    HARBOR_NS: "{{ harbor_namespace }}"
+    JENKINS_NS: "{{ jenkins_namespace }}"
+    HARBOR_PROJECT: "{{ harbor_project }}"
+  tasks:
+    - name: Check access to Kubernetes
+      ansible.builtin.command: kubectl cluster-info
+      changed_when: false
+
+    - name: Register chart repositories
+      ansible.builtin.command:
+        argv: [helm, repo, add, "{{ item.name }}", "{{ item.url }}", --force-update]
+      loop:
+        - {name: cnpg, url: "https://cloudnative-pg.github.io/charts"}
+        - {name: sonarqube, url: "https://SonarSource.github.io/helm-chart-sonarqube"}
+        - {name: harbor, url: "https://helm.goharbor.io"}
+        - {name: jenkins, url: "https://charts.jenkins.io"}
+
+    - name: Refresh chart indexes
+      ansible.builtin.command: helm repo update
+
+    - name: Ensure namespaces and durable bootstrap secrets
+      ansible.builtin.command:
+        argv: ["{{ ansible_playbook_python }}", "{{ playbook_dir }}/scripts/bootstrap.py", prepare]
+
+    - name: Install CloudNativePG operator
+      when: install_cnpg_operator | bool
+      ansible.builtin.command:
+        argv: [helm, upgrade, --install, cnpg, cnpg/cloudnative-pg, -n, "{{ cnpg_namespace }}", --create-namespace, --version, "{{ cnpg_version }}", --wait, --timeout, 10m]
+
+    - name: Apply SonarQube database and Nexus workload
+      ansible.builtin.command:
+        argv: [kubectl, apply, -f, "-"]
+        stdin: "{{ lookup('template', item) }}"
+      loop: [manifests/database.yml.j2, manifests/nexus.yml.j2]
+
+    - name: Wait for PostgreSQL
+      ansible.builtin.command:
+        argv: [kubectl, -n, "{{ sonar_namespace }}", wait, --for=condition=Ready, cluster.postgresql.cnpg.io/sonar-db, --timeout=15m]
+
+    - name: Install SonarQube and Harbor
+      ansible.builtin.command:
+        argv: [helm, upgrade, --install, "{{ item.release }}", "{{ item.chart }}", -n, "{{ item.ns }}", --version, "{{ item.version }}", --wait, --timeout, 20m, -f, "-"]
+        stdin: "{{ lookup('template', 'values/' ~ item.release ~ '.yml.j2') }}"
+      loop:
+        - {release: sonarqube, chart: sonarqube/sonarqube, ns: "{{ sonar_namespace }}", version: "{{ sonar_version }}"}
+        - {release: harbor, chart: harbor/harbor, ns: "{{ harbor_namespace }}", version: "{{ harbor_version }}"}
+
+    - name: Wait for Nexus
+      ansible.builtin.command:
+        argv: [kubectl, -n, "{{ nexus_namespace }}", rollout, status, statefulset/nexus, --timeout=15m]
+
+    - name: Provision and validate service identities
+      ansible.builtin.command:
+        argv: ["{{ ansible_playbook_python }}", "{{ playbook_dir }}/scripts/bootstrap.py", connect]
+
+    - name: Read integration Secret revision
+      ansible.builtin.command:
+        argv: [kubectl, -n, "{{ jenkins_namespace }}", get, secret, ci-integrations, -o, "jsonpath={.metadata.resourceVersion}"]
+      register: integrations_revision
+      changed_when: false
+
+    - name: Detect optional GitHub credential revision
+      ansible.builtin.command:
+        argv: [kubectl, -n, "{{ jenkins_namespace }}", get, secret, ci-github, --ignore-not-found, -o, "jsonpath={.metadata.resourceVersion}"]
+      register: github_revision
+      changed_when: false
+
+    - name: Install Jenkins plugins and apply global configuration
+      ansible.builtin.command:
+        argv: [helm, upgrade, --install, jenkins, jenkins/jenkins, -n, "{{ jenkins_namespace }}", --version, "{{ jenkins_version }}", --wait, --timeout, 25m, -f, "-"]
+        stdin: "{{ lookup('template', 'values/jenkins.yml.j2') }}"
+
+    - name: Verify Jenkins credentials and plugins and configure the SonarQube webhook
+      ansible.builtin.command:
+        argv: ["{{ ansible_playbook_python }}", "{{ playbook_dir }}/scripts/bootstrap.py", verify]
+      changed_when: false

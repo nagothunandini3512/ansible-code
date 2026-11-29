@@ -1,0 +1,17 @@
+# Run against the active kubectl context. These isolated namespaces are for a new installation.
+cnpg_namespace: cnpg-system
+sonar_namespace: sonar
+nexus_namespace: nexus
+harbor_namespace: harbor
+jenkins_namespace: jenkins
+cnpg_version: "0.26.0"
+sonar_version: "2025.5.0"
+harbor_version: "1.19.4"
+jenkins_version: "5.13.5"
+nexus_image: "sonatype/nexus3:3.88.2"
+# Empty uses the cluster default StorageClass (e.g. Longhorn).
+storage_class: ""
+sonar_db_instances: 2
+harbor_project: ci
+# Set false if a compatible operator already watches the SonarQube namespace.
+install_cnpg_operator: true

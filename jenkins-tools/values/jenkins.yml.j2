@@ -1,0 +1,122 @@
+fullnameOverride: jenkins
+controller:
+  podAnnotations:
+    ci.integration-revision: "{{ integrations_revision.stdout }}-{{ github_revision.stdout }}"
+  serviceType: ClusterIP
+  numExecutors: 0
+  admin:
+    existingSecret: ci-admin
+    userKey: username
+    passwordKey: password
+  additionalPlugins:
+    - sonar
+    - job-dsl
+    - credentials-binding
+    - pipeline-stage-view
+    - config-file-provider
+    - maven-plugin
+  additionalExistingSecrets:
+{% for key in ['sonar','hook','nexus','robot','harbor'] %}
+    - name: ci-integrations
+      keyName: {{ key }}
+{% endfor %}
+{% if github_revision.stdout %}
+    - {name: ci-github, keyName: username}
+    - {name: ci-github, keyName: pat}
+{% endif %}
+  JCasC:
+    configScripts:
+      ci-credentials: |
+        credentials:
+          system:
+            domainCredentials:
+              - credentials:
+                  - string:
+                      scope: GLOBAL
+                      id: sonarqube-token
+                      secret: "${ci-integrations-sonar}"
+                  - string:
+                      scope: GLOBAL
+                      id: sonar-webhook
+                      secret: "${ci-integrations-hook}"
+                  - usernamePassword:
+                      scope: GLOBAL
+                      id: nexus-credentials
+                      username: jenkins-publisher
+                      password: "${ci-integrations-nexus}"
+                  - usernamePassword:
+                      scope: GLOBAL
+                      id: harbor-credentials
+                      username: "${ci-integrations-robot}"
+                      password: "${ci-integrations-harbor}"
+{% if github_revision.stdout %}
+                  - usernamePassword:
+                      scope: GLOBAL
+                      id: github-credentials
+                      username: "${ci-github-username}"
+                      password: "${ci-github-pat}"
+{% endif %}
+      ci-tools: |
+        tool:
+          git:
+            installations:
+              - name: Default
+                home: git
+          maven:
+            installations:
+              - name: maven3
+                properties:
+                  - installSource:
+                      installers:
+                        - maven: {id: "3.9.11"}
+          sonarRunnerInstallation:
+            installations:
+              - name: SonarScanner
+                properties:
+                  - installSource:
+                      installers:
+                        - sonarRunnerInstaller: {id: "7.3.0.5189"}
+          mavenGlobalConfig:
+            globalSettingsProvider:
+              mvn: {settingsConfigId: nexus-config}
+      ci-services: |
+        unclassified:
+          sonarGlobalConfiguration:
+            installations:
+              - name: sonar-server
+                serverUrl: http://sonarqube.{{ sonar_namespace }}.svc:9000
+                credentialsId: sonarqube-token
+          globalConfigFiles:
+            configs:
+              - globalMavenSettings:
+                  id: nexus-config
+                  name: Nexus Maven settings
+                  providerId: org.jenkinsci.plugins.configfiles.maven.GlobalMavenSettingsConfig
+                  content: "<settings/>"
+                  serverCredentialMappings:
+                    - {serverId: maven-releases, credentialsId: nexus-credentials}
+                    - {serverId: maven-snapshots, credentialsId: nexus-credentials}
+persistence:
+  enabled: true
+  size: 8Gi
+{% if storage_class %}
+  storageClass: {{ storage_class }}
+{% endif %}
+agent:
+  additionalContainers:
+    - sideContainerName: python
+      image: {repository: python, tag: "3.11-slim"}
+      command: sleep
+      args: 99d
+      privileged: false
+      resources:
+        requests: {cpu: 50m, memory: 64Mi}
+        limits: {memory: 512Mi}
+    - sideContainerName: node
+      image: {repository: node, tag: "22-bookworm-slim"}
+      command: sleep
+      args: 99d
+      privileged: false
+      resources:
+        requests: {cpu: 50m, memory: 64Mi}
+        limits: {memory: 512Mi}
